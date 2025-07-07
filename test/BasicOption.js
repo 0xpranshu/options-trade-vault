@@ -289,7 +289,7 @@ describe("BasicOption", function () {
 
       await expect(
         this.basicOption.connect(this.signers.user1).tradeVault(strikePrice)
-      ).to.be.revertedWith("Not a market maker");
+      ).to.be.revertedWithCustomError(this.basicOption, "NotMarketMaker");
     });
 
     it("Should reject trade when vault is not in PreTrade stage", async function () {
@@ -310,13 +310,13 @@ describe("BasicOption", function () {
         this.basicOption
           .connect(this.signers.mm2)
           .tradeVault(strikePrice + 1000)
-      ).to.be.revertedWith("Vault must be in pre-trade stage");
+      ).to.be.revertedWithCustomError(this.basicOption, "InvalidStage");
     });
 
     it("Should reject zero strike price", async function () {
       await expect(
         this.basicOption.connect(this.signers.mm1).tradeVault(0)
-      ).to.be.revertedWith("Strike price must be greater than 0");
+      ).to.be.revertedWithCustomError(this.basicOption, "InvalidStrikePrice");
     });
 
     it("Should reject trade without premium approval", async function () {
@@ -437,7 +437,7 @@ describe("BasicOption", function () {
       // Try to settle before expiry
       await expect(
         this.basicOption.connect(this.signers.mm1).settleVault()
-      ).to.be.revertedWith("Trade must be expired");
+      ).to.be.revertedWithCustomError(this.basicOption, "TradeNotExpired");
     });
 
     it("Should reject settlement by non-active market maker", async function () {
@@ -463,14 +463,14 @@ describe("BasicOption", function () {
       // Try to settle with mm2
       await expect(
         this.basicOption.connect(this.signers.mm2).settleVault()
-      ).to.be.revertedWith("Only active market maker can settle");
+      ).to.be.revertedWithCustomError(this.basicOption, "OnlyActiveMarketMaker");
     });
 
     it("Should reject settlement when vault is not in Trading stage", async function () {
       // Try to settle without starting a trade
       await expect(
         this.basicOption.connect(this.signers.mm1).settleVault()
-      ).to.be.revertedWith("Vault must be in trading stage");
+      ).to.be.revertedWithCustomError(this.basicOption, "InvalidStage");
     });
 
     it("Should handle settlement with zero settlement price", async function () {
@@ -493,10 +493,10 @@ describe("BasicOption", function () {
         answeredInRound: 0,
       });
 
-      // Should reject settlement with zero price
+      // Try to settle - should revert due to zero price
       await expect(
         this.basicOption.connect(this.signers.mm1).settleVault()
-      ).to.be.revertedWith("Settlement price must be greater than 0");
+      ).to.be.revertedWithCustomError(this.basicOption, "InvalidSettlementPrice");
     });
 
     it("Should handle settlement with negative settlement price", async function () {
@@ -519,10 +519,10 @@ describe("BasicOption", function () {
         answeredInRound: 0,
       });
 
-      // Should reject settlement with negative price
+      // Try to settle - should revert due to negative price
       await expect(
         this.basicOption.connect(this.signers.mm1).settleVault()
-      ).to.be.revertedWith("Settlement price must be greater than 0");
+      ).to.be.revertedWithCustomError(this.basicOption, "InvalidSettlementPrice");
     });
 
     it("Should complete full trade cycle with profit", async function () {
@@ -726,6 +726,78 @@ describe("BasicOption", function () {
       await expect(this.basicOption.connect(this.signers.mm1).settleVault())
         .to.emit(this.basicOption, "TradeSettled");
     });
+
+    it("Should revert if price feed is stale", async function () {
+      // 1. User deposits
+      const depositAmount = 100000;
+      await this.erc20
+        .connect(this.signers.user1)
+        .approve(this.basicOption, depositAmount);
+      await this.basicOption
+        .connect(this.signers.user1)
+        .deposit(depositAmount, this.signers.user1.address);
+
+      // 2. Market maker starts trade
+      const strikePrice = 50000;
+      const premium = await this.basicOption.getOptionsPremium();
+      await this.erc20
+        .connect(this.signers.mm1)
+        .approve(this.basicOption, premium);
+      await this.basicOption.connect(this.signers.mm1).tradeVault(strikePrice);
+
+      // 3. Fast forward past expiry
+      await time.increase(8 * 24 * 60 * 60);
+
+      // 4. Add stale settlement price (more than 1 hour old)
+      const staleTime = await time.latest() - 7200; // 2 hours ago (stale)
+      await this.testOracle.addNextRoundData({
+        answer: 45000,
+        startedAt: staleTime,
+        updatedAt: staleTime,
+        answeredInRound: 0,
+      });
+
+      // 5. Try to settle - should revert due to stale price
+      await expect(
+        this.basicOption.connect(this.signers.mm1).settleVault()
+      ).to.be.revertedWithCustomError(this.basicOption, "PriceFeedStale");
+    });
+
+    it("Should work with fresh price feed", async function () {
+      // 1. User deposits
+      const depositAmount = 100000;
+      await this.erc20
+        .connect(this.signers.user1)
+        .approve(this.basicOption, depositAmount);
+      await this.basicOption
+        .connect(this.signers.user1)
+        .deposit(depositAmount, this.signers.user1.address);
+
+      // 2. Market maker starts trade
+      const strikePrice = 50000;
+      const premium = await this.basicOption.getOptionsPremium();
+      await this.erc20
+        .connect(this.signers.mm1)
+        .approve(this.basicOption, premium);
+      await this.basicOption.connect(this.signers.mm1).tradeVault(strikePrice);
+
+      // 3. Fast forward past expiry
+      await time.increase(8 * 24 * 60 * 60);
+
+      // 4. Add fresh settlement price (less than 1 hour old)
+      const freshTime = await time.latest() - 1800; // 30 minutes ago (fresh)
+      await this.testOracle.addNextRoundData({
+        answer: 45000,
+        startedAt: freshTime,
+        updatedAt: freshTime,
+        answeredInRound: 0,
+      });
+
+      // 5. Settle should work with fresh price
+      await expect(
+        this.basicOption.connect(this.signers.mm1).settleVault()
+      ).to.not.be.reverted;
+    });
   });
 
   describe("#redeem", function () {
@@ -790,7 +862,7 @@ describe("BasicOption", function () {
       const userShares = await this.basicOption.balanceOf(this.signers.user1.address);
       await expect(
         this.basicOption.connect(this.signers.user1).redeem(userShares, this.signers.user1.address, this.signers.user1.address)
-      ).to.be.revertedWith("Can only redeem post-settlement");
+      ).to.be.revertedWithCustomError(this.basicOption, "RedemptionNotAllowed");
     });
 
     it("should not allow redeem during trading phase", async function () {
@@ -808,7 +880,7 @@ describe("BasicOption", function () {
       const userShares = await this.basicOption.balanceOf(this.signers.user1.address);
       await expect(
         this.basicOption.connect(this.signers.user1).redeem(userShares, this.signers.user1.address, this.signers.user1.address)
-      ).to.be.revertedWith("Can only redeem post-settlement");
+      ).to.be.revertedWithCustomError(this.basicOption, "RedemptionNotAllowed");
     });
 
     it("should allow partial redemption after settlement", async function () {
