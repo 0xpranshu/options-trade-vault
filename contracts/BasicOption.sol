@@ -231,7 +231,8 @@ contract BasicOption is ERC20, ERC4626 {
         // Handle fund transfers based on payoff
         if (payoff <= 0) {
             // Vault made loss - must pay market maker the trade_pnl amount
-            uint256 payoutAmount = tradePL; // This is what vault must pay
+            // Convert from oracle decimals (8) to USDT decimals (6)
+            uint256 payoutAmount = (tradePL * 10**6) / 10**8; // Convert 8 decimals to 6 decimals
 
             // Check if vault has sufficient assets to pay
             uint256 vaultAssets = totalAssets();
