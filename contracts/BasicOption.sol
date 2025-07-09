@@ -5,7 +5,7 @@ pragma solidity ^0.8.17;
 // import "hardhat/console.sol";
 
 // https://github.com/OpenZeppelin/openzeppelin-contracts/blob/master/contracts/token/ERC20/ERC20.sol
-import {IERC20, ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import {IERC20, IERC20Metadata, ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 // https://github.com/OpenZeppelin/openzeppelin-contracts/blob/master/contracts/token/ERC20/utils/SafeERC20.sol
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 // https://github.com/OpenZeppelin/openzeppelin-contracts/blob/master/contracts/token/ERC20/extensions/ERC4626.sol
@@ -216,6 +216,7 @@ contract BasicOption is ERC20, ERC4626 {
         if (block.timestamp < trade.tradeExpiryTime) revert TradeNotExpired();
 
         Trade memory currentTrade = trade;
+        uint8 assetDecimals = IERC20Metadata(asset()).decimals();
 
         // Calculate the payoff using the provided formulas
         (, int256 settlementPrice, , , ) = underlyingAssetTestOracle.latestRoundData();
@@ -224,15 +225,17 @@ contract BasicOption is ERC20, ERC4626 {
         // Formula: trade_pnl = MAX(strike_price - settlement_price, 0)
         uint256 tradePL = calculateTradePL(currentTrade.strikePrice, settlementPrice);
 
+        // Convert tradePL from oracle decimals to asset decimals
+        uint256 tradePLInAssetDecimals = (tradePL * (10 ** assetDecimals)) / (10 ** underlyingAssetTestOracle.decimals());
+
         // Formula: payoff = options_premium - trade_pnl
         // Use int256 to handle negative payoffs properly
-        int256 payoff = int256(currentTrade.optionPremium) - int256(tradePL);
+        int256 payoff = int256(currentTrade.optionPremium) - int256(tradePLInAssetDecimals);
 
         // Handle fund transfers based on payoff
         if (payoff <= 0) {
             // Vault made loss - must pay market maker the trade_pnl amount
-            // Convert from oracle decimals (8) to USDT decimals (6)
-            uint256 payoutAmount = (tradePL * 10**6) / 10**8; // Convert 8 decimals to 6 decimals
+            uint256 payoutAmount = tradePLInAssetDecimals;
 
             // Check if vault has sufficient assets to pay
             uint256 vaultAssets = totalAssets();
@@ -266,7 +269,9 @@ contract BasicOption is ERC20, ERC4626 {
      * @return The calculated options premium amount
      */
     function getOptionsPremium() public view returns (uint256) {
-        return Math.sqrt(100 * tradeMaturityInDays);
+        uint256 basePremium  = Math.sqrt(100 * tradeMaturityInDays);
+        uint8 assetDecimals = IERC20Metadata(asset()).decimals();
+        return basePremium * (10 ** assetDecimals);
     }
 
     /**
