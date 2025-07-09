@@ -24,6 +24,12 @@ import "./TestOracle.sol";
  * The vault sells put options to market makers, who pay the premium upfront and can settle
  * the trade after expiry based on the settlement price from an oracle.
  *
+ * IMPORTANT: Decimal Handling
+ * - Strike prices must be in oracle decimals (e.g., 8 decimals for Chainlink price feeds)
+ * - Settlement prices from the oracle are in oracle decimals
+ * - Premiums and payouts are in asset decimals (e.g., 6 decimals for USDT)
+ * - Deposits and withdrawals are in asset decimals
+ *
  * Vault Stages:
  * - PreTrade: Users can deposit assets, no active trade
  * - Trading: Active trade with market maker, users cannot deposit/withdraw
@@ -86,10 +92,10 @@ contract BasicOption is ERC20, ERC4626 {
      * Packed for gas efficiency: 256 + 256 + 256 + 256 + 160 = 1184 bits
      */
     struct Trade {
-        uint256 strikePrice; /// @dev The strike price for the put option
+        uint256 strikePrice; /// @dev The strike price for the put option in oracle decimals (e.g., 8 decimals)
         uint256 tradeStartTime; /// @dev Timestamp when the trade started
         uint256 tradeExpiryTime; /// @dev Timestamp when the trade expires
-        uint256 optionPremium; /// @dev The premium paid by the market maker
+        uint256 optionPremium; /// @dev The premium paid by the market maker in asset decimals (e.g., 6 decimals for USDT)
         address marketMaker; /// @dev The address of the market maker
     }
 
@@ -151,12 +157,15 @@ contract BasicOption is ERC20, ERC4626 {
      * The market maker sets the strike price and pays the calculated premium upfront.
      * The vault transitions from PreTrade to Trading stage.
      *
-     * @param _strikePrice The strike price for the put option (chosen by market maker)
+     * @param _strikePrice The strike price for the put option in oracle decimals (e.g., 8 decimals).
+     *                     For example, to set a strike price of $50,000, pass 50000 * 10^8 = 5000000000000.
+     *                     The strike price must be in the same decimal format as the oracle price feed.
      *
      * Requirements:
      * - Caller must be a whitelisted market maker
      * - Vault must be in PreTrade stage
      * - Strike price must be greater than 0
+     * - Strike price must be in oracle decimals (same as underlyingAssetTestOracle.decimals())
      * - Market maker must have approved sufficient premium amount
      *
      * Emits a {TradeStarted} event
@@ -166,6 +175,11 @@ contract BasicOption is ERC20, ERC4626 {
             revert InvalidStage(VaultStage.PreTrade, currentStage);
         }
         if (_strikePrice == 0) revert InvalidStrikePrice();
+        
+        // Validate that strike price is in oracle decimals format
+        if (_strikePrice < 10 ** underlyingAssetTestOracle.decimals()) {
+            revert InvalidStrikePrice();
+        }
 
         // Calculate the premium
         uint256 premium = getOptionsPremium();
@@ -281,9 +295,9 @@ contract BasicOption is ERC20, ERC4626 {
      * For a put option, the payout is the difference between strike and settlement price,
      * but only if the settlement price is below the strike price.
      *
-     * @param _strikePrice The strike price of the put option
-     * @param _settlementPrice The settlement price from the oracle
-     * @return The trade profit/loss amount (always non-negative)
+     * @param _strikePrice The strike price of the put option in oracle decimals (e.g., 8 decimals)
+     * @param _settlementPrice The settlement price from the oracle in oracle decimals (e.g., 8 decimals)
+     * @return The trade profit/loss amount in oracle decimals (always non-negative)
      */
     function calculateTradePL(
         uint256 _strikePrice,
